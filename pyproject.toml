@@ -1,0 +1,34 @@
+[project]
+name = "int4-llama"
+version = "0.1.0"
+description = "Triton-кернели int4-квантизации весов и GEMM X16 @ W4^T для Llama-3.2-1B"
+requires-python = "==3.13.*"
+dependencies = [
+    "accelerate==1.15.0",
+    "datasets==5.1.0",
+    "matplotlib==3.11.2",
+    "numpy==2.5.4",
+    "pandas==3.1.0",
+    "torch==2.14.1",
+    "transformers==5.22.1",
+    "triton==3.8.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu132" }
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
