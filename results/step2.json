@@ -1,0 +1,530 @@
+{
+  "accuracy": [
+    {
+      "shape": "q/o (2048x2048)",
+      "M": 1,
+      "kernel_rel_err": 0.0016113272868096828,
+      "kernel_max_abs": 0.007539987564086914,
+      "cublas_rel_err": 0.001611327170394361,
+      "cublas_max_abs": 0.007539987564086914,
+      "vs_bf16_weights_rel": 0.1019231453537941
+    },
+    {
+      "shape": "q/o (2048x2048)",
+      "M": 128,
+      "kernel_rel_err": 0.001658079563640058,
+      "kernel_max_abs": 0.01203298568725586,
+      "cublas_rel_err": 0.001658080262131989,
+      "cublas_max_abs": 0.01203298568725586,
+      "vs_bf16_weights_rel": 0.1000525951385498
+    },
+    {
+      "shape": "q/o (2048x2048)",
+      "M": 512,
+      "kernel_rel_err": 0.001657316810451448,
+      "kernel_max_abs": 0.015561580657958984,
+      "cublas_rel_err": 0.001657316810451448,
+      "cublas_max_abs": 0.015561580657958984,
+      "vs_bf16_weights_rel": 0.10055337101221085
+    },
+    {
+      "shape": "q/o (2048x2048)",
+      "M": 2048,
+      "kernel_rel_err": 0.001656946144066751,
+      "kernel_max_abs": 0.015324592590332031,
+      "cublas_rel_err": 0.001656946144066751,
+      "cublas_max_abs": 0.015324592590332031,
+      "vs_bf16_weights_rel": 0.10062476992607117
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "M": 1,
+      "kernel_rel_err": 0.0015755549538880587,
+      "kernel_max_abs": 0.0073184967041015625,
+      "cublas_rel_err": 0.0015755549538880587,
+      "cublas_max_abs": 0.0073184967041015625,
+      "vs_bf16_weights_rel": 0.09321396797895432
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "M": 128,
+      "kernel_rel_err": 0.0016533693997189403,
+      "kernel_max_abs": 0.0078051090240478516,
+      "cublas_rel_err": 0.0023716965224593878,
+      "cublas_max_abs": 0.01428079605102539,
+      "vs_bf16_weights_rel": 0.09975668042898178
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "M": 512,
+      "kernel_rel_err": 0.0016566214617341757,
+      "kernel_max_abs": 0.007818222045898438,
+      "cublas_rel_err": 0.0016566214617341757,
+      "cublas_max_abs": 0.007818222045898438,
+      "vs_bf16_weights_rel": 0.10055413097143173
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "M": 2048,
+      "kernel_rel_err": 0.0016569920117035508,
+      "kernel_max_abs": 0.015325069427490234,
+      "cublas_rel_err": 0.0016569920117035508,
+      "cublas_max_abs": 0.015325069427490234,
+      "vs_bf16_weights_rel": 0.10044904053211212
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 1,
+      "kernel_rel_err": 0.001641862210817635,
+      "kernel_max_abs": 0.007815122604370117,
+      "cublas_rel_err": 0.0016418586019426584,
+      "cublas_max_abs": 0.007809877395629883,
+      "vs_bf16_weights_rel": 0.1019899994134903
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 128,
+      "kernel_rel_err": 0.0016596898203715682,
+      "kernel_max_abs": 0.015567302703857422,
+      "cublas_rel_err": 0.0016596898203715682,
+      "cublas_max_abs": 0.015567302703857422,
+      "vs_bf16_weights_rel": 0.10032793134450912
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 512,
+      "kernel_rel_err": 0.0016580830560997128,
+      "kernel_max_abs": 0.015561103820800781,
+      "cublas_rel_err": 0.0016580830560997128,
+      "cublas_max_abs": 0.015561103820800781,
+      "vs_bf16_weights_rel": 0.10049000382423401
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 2048,
+      "kernel_rel_err": 0.001658397144638002,
+      "kernel_max_abs": 0.015592575073242188,
+      "cublas_rel_err": 0.001658397144638002,
+      "cublas_max_abs": 0.015592575073242188,
+      "vs_bf16_weights_rel": 0.10054204612970352
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 1,
+      "kernel_rel_err": 0.0017074721399694681,
+      "kernel_max_abs": 0.015484809875488281,
+      "cublas_rel_err": 0.0017074721399694681,
+      "cublas_max_abs": 0.015484809875488281,
+      "vs_bf16_weights_rel": 0.09847533702850342
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 128,
+      "kernel_rel_err": 0.0016586348647251725,
+      "kernel_max_abs": 0.020941734313964844,
+      "cublas_rel_err": 0.0016586503479629755,
+      "cublas_max_abs": 0.020941734313964844,
+      "vs_bf16_weights_rel": 0.10031510144472122
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 512,
+      "kernel_rel_err": 0.0016583267133682966,
+      "kernel_max_abs": 0.03122234344482422,
+      "cublas_rel_err": 0.0016583438264206052,
+      "cublas_max_abs": 0.03122234344482422,
+      "vs_bf16_weights_rel": 0.10051976889371872
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 2048,
+      "kernel_rel_err": 0.0016586593119427562,
+      "kernel_max_abs": 0.030996322631835938,
+      "cublas_rel_err": 0.0023489410523325205,
+      "cublas_max_abs": 0.04656982421875,
+      "vs_bf16_weights_rel": 0.10054439306259155
+    }
+  ],
+  "per_matrix_memory": [
+    {
+      "shape": "q/o (2048x2048)",
+      "group": 32,
+      "bf16_bytes": 8388608,
+      "qweight_bytes": 2097152,
+      "meta_bytes": 524288,
+      "allocated_bytes": 2621440,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.2
+    },
+    {
+      "shape": "q/o (2048x2048)",
+      "group": 64,
+      "bf16_bytes": 8388608,
+      "qweight_bytes": 2097152,
+      "meta_bytes": 262144,
+      "allocated_bytes": 2359296,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.5555555555555554
+    },
+    {
+      "shape": "q/o (2048x2048)",
+      "group": 128,
+      "bf16_bytes": 8388608,
+      "qweight_bytes": 2097152,
+      "meta_bytes": 131072,
+      "allocated_bytes": 2228224,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.764705882352941
+    },
+    {
+      "shape": "q/o (2048x2048)",
+      "group": "per-channel",
+      "bf16_bytes": 8388608,
+      "qweight_bytes": 2097152,
+      "meta_bytes": 8192,
+      "allocated_bytes": 2105344,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.9844357976653697
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "group": 32,
+      "bf16_bytes": 2097152,
+      "qweight_bytes": 524288,
+      "meta_bytes": 131072,
+      "allocated_bytes": 655360,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.2
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "group": 64,
+      "bf16_bytes": 2097152,
+      "qweight_bytes": 524288,
+      "meta_bytes": 65536,
+      "allocated_bytes": 589824,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.5555555555555554
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "group": 128,
+      "bf16_bytes": 2097152,
+      "qweight_bytes": 524288,
+      "meta_bytes": 32768,
+      "allocated_bytes": 557056,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.764705882352941
+    },
+    {
+      "shape": "k/v (512x2048)",
+      "group": "per-channel",
+      "bf16_bytes": 2097152,
+      "qweight_bytes": 524288,
+      "meta_bytes": 2048,
+      "allocated_bytes": 526336,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.9844357976653697
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "group": 32,
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 2097152,
+      "allocated_bytes": 10485760,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.2
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "group": 64,
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 1048576,
+      "allocated_bytes": 9437184,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.5555555555555554
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "group": 128,
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 524288,
+      "allocated_bytes": 8912896,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.764705882352941
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "group": "per-channel",
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 32768,
+      "allocated_bytes": 8421376,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.9844357976653697
+    },
+    {
+      "shape": "down (2048x8192)",
+      "group": 32,
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 2097152,
+      "allocated_bytes": 10485760,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.2
+    },
+    {
+      "shape": "down (2048x8192)",
+      "group": 64,
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 1048576,
+      "allocated_bytes": 9437184,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.5555555555555554
+    },
+    {
+      "shape": "down (2048x8192)",
+      "group": 128,
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 524288,
+      "allocated_bytes": 8912896,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.764705882352941
+    },
+    {
+      "shape": "down (2048x8192)",
+      "group": "per-channel",
+      "bf16_bytes": 33554432,
+      "qweight_bytes": 8388608,
+      "meta_bytes": 8192,
+      "allocated_bytes": 8396800,
+      "ratio_weights": 4.0,
+      "ratio_total": 3.9960975609756098
+    }
+  ],
+  "model_memory": [
+    {
+      "group": 128,
+      "n_linear": 112,
+      "linear_params": 973078528,
+      "linear_bf16_bytes": 1946157056,
+      "linear_bf16_allocated": 1946157056,
+      "linear_qweight_bytes": 486539264,
+      "linear_meta_bytes": 30408704,
+      "linear_int4_allocated": 516947968,
+      "ratio_linear_weights": 4.0,
+      "ratio_linear_total": 3.764705882352941,
+      "ratio_linear_allocated": 3.764705882352941,
+      "embed_bytes": 525336576,
+      "norm_bytes": 135168,
+      "model_bf16_bytes": 2471628800,
+      "model_int4_bytes": 1042419712,
+      "ratio_model": 2.3710495605056248
+    },
+    {
+      "group": 64,
+      "n_linear": 112,
+      "linear_params": 973078528,
+      "linear_bf16_bytes": 1946157056,
+      "linear_bf16_allocated": 1946157056,
+      "linear_qweight_bytes": 486539264,
+      "linear_meta_bytes": 60817408,
+      "linear_int4_allocated": 547356672,
+      "ratio_linear_weights": 4.0,
+      "ratio_linear_total": 3.5555555555555554,
+      "ratio_linear_allocated": 3.5555555555555554,
+      "embed_bytes": 525336576,
+      "norm_bytes": 135168,
+      "model_bf16_bytes": 2471628800,
+      "model_int4_bytes": 1072828416,
+      "ratio_model": 2.303843525337793
+    },
+    {
+      "group": 32,
+      "n_linear": 112,
+      "linear_params": 973078528,
+      "linear_bf16_bytes": 1946157056,
+      "linear_bf16_allocated": 1946157056,
+      "linear_qweight_bytes": 486539264,
+      "linear_meta_bytes": 121634816,
+      "linear_int4_allocated": 608174080,
+      "ratio_linear_weights": 4.0,
+      "ratio_linear_total": 3.2,
+      "ratio_linear_allocated": 3.2,
+      "embed_bytes": 525336576,
+      "norm_bytes": 135168,
+      "model_bf16_bytes": 2471628800,
+      "model_int4_bytes": 1133645824,
+      "ratio_model": 2.1802477878664157
+    },
+    {
+      "group": -1,
+      "n_linear": 112,
+      "linear_params": 973078528,
+      "linear_bf16_bytes": 1946157056,
+      "linear_bf16_allocated": 1946157056,
+      "linear_qweight_bytes": 486539264,
+      "linear_meta_bytes": 1507328,
+      "linear_int4_allocated": 488046592,
+      "ratio_linear_weights": 4.0,
+      "ratio_linear_total": 3.987646031959178,
+      "ratio_linear_allocated": 3.987646031959178,
+      "embed_bytes": 525336576,
+      "norm_bytes": 135168,
+      "model_bf16_bytes": 2471628800,
+      "model_int4_bytes": 1013518336,
+      "ratio_model": 2.438662145723627
+    }
+  ],
+  "runtime_peak": [
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 128,
+      "variant": "bf16 F.linear",
+      "resident_weight_bytes": 33554432,
+      "output_bytes": 2097152,
+      "peak_extra_bytes": 2097152
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 128,
+      "variant": "int4_matmul",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 2097152,
+      "peak_extra_bytes": 2097152
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 128,
+      "variant": "dequant + F.linear",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 2097152,
+      "peak_extra_bytes": 35651584
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 512,
+      "variant": "bf16 F.linear",
+      "resident_weight_bytes": 33554432,
+      "output_bytes": 8388608,
+      "peak_extra_bytes": 8388608
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 512,
+      "variant": "int4_matmul",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 8388608,
+      "peak_extra_bytes": 8388608
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 512,
+      "variant": "dequant + F.linear",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 8388608,
+      "peak_extra_bytes": 41943040
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 2048,
+      "variant": "bf16 F.linear",
+      "resident_weight_bytes": 33554432,
+      "output_bytes": 33554432,
+      "peak_extra_bytes": 33554432
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 2048,
+      "variant": "int4_matmul",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 33554432,
+      "peak_extra_bytes": 33554432
+    },
+    {
+      "shape": "gate/up (8192x2048)",
+      "M": 2048,
+      "variant": "dequant + F.linear",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 33554432,
+      "peak_extra_bytes": 67108864
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 128,
+      "variant": "bf16 F.linear",
+      "resident_weight_bytes": 33554432,
+      "output_bytes": 524288,
+      "peak_extra_bytes": 524288
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 128,
+      "variant": "int4_matmul",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 524288,
+      "peak_extra_bytes": 1572864
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 128,
+      "variant": "dequant + F.linear",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 524288,
+      "peak_extra_bytes": 34078720
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 512,
+      "variant": "bf16 F.linear",
+      "resident_weight_bytes": 33554432,
+      "output_bytes": 2097152,
+      "peak_extra_bytes": 2097152
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 512,
+      "variant": "int4_matmul",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 2097152,
+      "peak_extra_bytes": 6291456
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 512,
+      "variant": "dequant + F.linear",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 2097152,
+      "peak_extra_bytes": 35651584
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 2048,
+      "variant": "bf16 F.linear",
+      "resident_weight_bytes": 33554432,
+      "output_bytes": 8388608,
+      "peak_extra_bytes": 8388608
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 2048,
+      "variant": "int4_matmul",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 8388608,
+      "peak_extra_bytes": 8388608
+    },
+    {
+      "shape": "down (2048x8192)",
+      "M": 2048,
+      "variant": "dequant + F.linear",
+      "resident_weight_bytes": 8912896,
+      "output_bytes": 8388608,
+      "peak_extra_bytes": 41943040
+    }
+  ]
+}

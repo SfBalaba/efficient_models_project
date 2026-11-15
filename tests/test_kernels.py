@@ -1,0 +1,247 @@
+import os
+import sys
+
+import pytest
+import triton
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from quant.matmul_int4 import int4_matmul  # noqa: E402
+from quant.quantize import (  # noqa: E402
+    dequantize_int4,
+    dequantize_ref,
+    memory_report,
+    quantize_int4,
+    quantize_ref,
+    unpack_int4,
+)
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="нужна CUDA")
+
+DEV = "cuda"
+# формы nn.Linear.weight [N, K] в Llama-3.2-1B: q/o, k/v, gate/up, down
+LLAMA_SHAPES = [(2048, 2048), (512, 2048), (8192, 2048), (2048, 8192)]
+# неровные N проверяют маски по строкам
+ODD_SHAPES = [(100, 256), (1, 64), (33, 384)]
+DTYPES = [torch.float16, torch.bfloat16]
+EPS = {torch.float16: 2**-10, torch.bfloat16: 2**-7}
+
+
+def _weight(N, K, dtype, seed=0):
+    g = torch.Generator(device=DEV).manual_seed(seed)
+    return (torch.randn(N, K, device=DEV, generator=g) * 0.02).to(dtype)
+
+
+# --------------------------------------------------------------------------- квантизация
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("group_size", [32, 64, 128, -1])
+@pytest.mark.parametrize("shape", LLAMA_SHAPES + ODD_SHAPES)
+def test_quantize_matches_ref(shape, group_size, dtype):
+    W = _weight(*shape, dtype)
+    if group_size != -1 and shape[1] % group_size:
+        pytest.skip("K не делится на group_size")
+    qw, s, z = quantize_int4(W, group_size)
+    qw_r, s_r, z_r = quantize_ref(W, group_size)
+
+    G = shape[1] if group_size == -1 else group_size
+    assert qw.shape == (shape[0], shape[1] // 8) and qw.dtype == torch.int32
+    assert s.shape == z.shape == (shape[0], shape[1] // G) and s.dtype == dtype
+    assert torch.equal(s, s_r)
+    assert torch.equal(z, z_r)
+    assert torch.equal(qw, qw_r)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+def test_packing_layout(dtype):
+    W = _weight(64, 256, dtype)
+    qw, _, _ = quantize_int4(W, 64)
+    *_, q_ref = quantize_ref(W, 64, return_unpacked=True)
+    q = unpack_int4(qw)
+    assert int(q.max()) <= 15
+    assert torch.equal(q, q_ref)
+    # элемент k лежит в битах 4*(k % 8) слова k // 8
+    k = 13
+    assert torch.equal((qw[:, k // 8] >> (4 * (k % 8))) & 0xF, q_ref[:, k].int())
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("group_size", [32, 128, -1])
+@pytest.mark.parametrize("shape", [(2048, 2048), (100, 256)])
+def test_dequant_error_bound(shape, group_size, dtype):
+    W = _weight(*shape, dtype, seed=1)
+    qw, s, z = quantize_int4(W, group_size)
+    W_hat = dequantize_ref(qw, s, z, dtype=torch.float32)
+
+    N, K = shape
+    G = K if group_size == -1 else group_size
+    err = (W.float() - W_hat).abs().reshape(N, K // G, G)
+    # шаг округления <= s/2, плюс сдвиг сетки из-за округления scale до dtype
+    bound = s.float()[..., None] * (0.5 + 16 * EPS[dtype]) + 1e-6
+    assert bool((err <= bound).all()), f"max excess {(err - bound).max().item()}"
+
+    rel = (W.float() - W_hat).norm() / W.float().norm()
+    print(f"\n{shape} g={G} {dtype}: rel={rel:.4f} mse={err.pow(2).mean():.3e} max={err.max():.3e}")
+    assert rel < (0.12 if G <= 128 else 0.3)
+
+
+def test_error_decreases_with_group_size():
+    W = _weight(1024, 2048, torch.bfloat16, seed=2)
+    errs = []
+    for g in (-1, 128, 64, 32):
+        W_hat = dequantize_ref(*quantize_int4(W, g), dtype=torch.float32)
+        errs.append((W.float() - W_hat).pow(2).mean().item())
+    assert errs == sorted(errs, reverse=True), errs
+
+
+def test_special_values():
+    W = torch.zeros(64, 256, device=DEV, dtype=torch.float16)
+    W[1] = 0.5            # все значения в группе одинаковые и положительные
+    W[2] = -0.25          # одинаковые отрицательные
+    W[3, ::2] = 1e-3      # разреженная группа
+    qw, s, z = quantize_int4(W, 128)
+    assert torch.isfinite(s).all() and (s > 0).all()
+    W_hat = dequantize_ref(qw, s, z)
+    assert torch.equal(W_hat[0], W[0])  # нулевая строка восстанавливается точно
+    torch.testing.assert_close(W_hat.float(), W.float(), atol=1e-4, rtol=0.02)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("group_size", [32, 128, -1])
+@pytest.mark.parametrize("shape", [(2048, 8192), (100, 256)])
+def test_dequant_triton_matches_ref(shape, group_size, dtype):
+    W = _weight(*shape, dtype)
+    qw, s, z = quantize_int4(W, group_size)
+    assert torch.equal(dequantize_int4(qw, s, z), dequantize_ref(qw, s, z))
+
+
+def test_non_contiguous_input():
+    W = _weight(512, 2048, torch.bfloat16)
+    Wt = W.t().contiguous().t()  # те же значения, другие strides
+    for a, b in zip(quantize_int4(Wt, 128), quantize_int4(W, 128)):
+        assert torch.equal(a, b)
+
+
+@pytest.mark.parametrize("shape", LLAMA_SHAPES)
+def test_memory_compression(shape):
+    W = _weight(*shape, torch.bfloat16)
+    rep = memory_report(W, *quantize_int4(W, 128))
+    assert rep["ratio_weights"] == pytest.approx(4.0)
+    assert rep["ratio_total"] == pytest.approx(256 / 68)  # 3.76x: группа 128 -> 64 B + 2+2 B
+
+
+def test_bad_inputs():
+    with pytest.raises(ValueError):
+        quantize_int4(_weight(16, 100, torch.float16), 128)
+    with pytest.raises(TypeError):
+        quantize_int4(torch.randn(16, 128, device=DEV), 128)
+
+
+# --------------------------------------------------------------------------- GEMM
+
+
+def _gemm_case(M, N, K, group_size, dtype, seed=0):
+    g = torch.Generator(device=DEV).manual_seed(seed + M)
+    x = torch.randn(M, K, device=DEV, generator=g).to(dtype)
+    qw, s, z = quantize_int4(_weight(N, K, dtype, seed), group_size)
+    return x, qw, s, z
+
+
+def _check_gemm(y, x, qw, s, z):
+    W_hat = dequantize_ref(qw, s, z)  # ровно те значения, что кернель подаёт в tl.dot
+    ref = x.float() @ W_hat.float().T
+    assert y.dtype == x.dtype and y.shape == ref.shape
+    torch.testing.assert_close(y.float(), ref, atol=1e-2, rtol=1e-2)
+    rel = (y.float() - ref).norm() / ref.norm()
+    assert rel < 5e-3, rel
+
+
+@pytest.mark.parametrize("M", [1, 7, 128, 512, 2048])
+@pytest.mark.parametrize("shape", LLAMA_SHAPES)
+def test_int4_matmul_llama(shape, M):
+    x, qw, s, z = _gemm_case(M, *shape, 128, torch.bfloat16)
+    _check_gemm(int4_matmul(x, qw, s, z), x, qw, s, z)
+
+
+@pytest.mark.parametrize("dtype", DTYPES)
+@pytest.mark.parametrize("group_size", [32, 64, -1])
+@pytest.mark.parametrize("M", [3, 200])
+def test_int4_matmul_group_sizes(M, group_size, dtype):
+    x, qw, s, z = _gemm_case(M, 2048, 2048, group_size, dtype)
+    _check_gemm(int4_matmul(x, qw, s, z), x, qw, s, z)
+
+
+@pytest.mark.parametrize("M,N,K,group_size", [
+    (5, 100, 384, 128),   # неровный N
+    (33, 77, 96, 32),     # K меньше BK, частичные группы в тайле
+    (17, 300, 256, -1),   # per-channel с маленьким K
+    (130, 129, 640, 128),
+])
+def test_int4_matmul_odd_shapes(M, N, K, group_size):
+    x, qw, s, z = _gemm_case(M, N, K, group_size, torch.bfloat16)
+    _check_gemm(int4_matmul(x, qw, s, z), x, qw, s, z)
+
+
+def test_int4_matmul_vs_bf16_linear():
+    # относительно исходной bf16-матрицы разница определяется только ошибкой квантизации
+    M, N, K = 128, 2048, 2048
+    x = torch.randn(M, K, device=DEV).to(torch.bfloat16)
+    W = _weight(N, K, torch.bfloat16)
+    y = int4_matmul(x, *quantize_int4(W, 128))
+    ref = torch.nn.functional.linear(x, W).float()
+    rel = (y.float() - ref).norm() / ref.norm()
+    assert rel < 0.12, rel
+
+
+def test_int4_matmul_3d_and_strided():
+    x, qw, s, z = _gemm_case(96, 512, 2048, 128, torch.bfloat16)
+    x3 = x.reshape(2, 48, 2048)
+    y3 = int4_matmul(x3, qw, s, z)
+    assert y3.shape == (2, 48, 512)
+    y2 = int4_matmul(x, qw, s, z)
+    # не побитово: в split-K пути порядок атомарного сложения частичных сумм недетерминирован
+    torch.testing.assert_close(y3.reshape(96, 512), y2, atol=1e-2, rtol=1e-2)
+    _check_gemm(y3.reshape(96, 512), x, qw, s, z)
+
+    xt = x.t().contiguous().t()  # column-major view
+    torch.testing.assert_close(int4_matmul(xt, qw, s, z), y2, atol=1e-2, rtol=1e-2)
+
+
+def test_int4_matmul_bad_inputs():
+    x, qw, s, z = _gemm_case(4, 64, 256, 128, torch.bfloat16)
+    with pytest.raises(ValueError):
+        int4_matmul(x[:, :128], qw, s, z)
+    with pytest.raises(TypeError):
+        int4_matmul(x.float(), qw, s, z)
+
+
+@pytest.mark.parametrize("path", ["direct", "splitk"])
+@pytest.mark.parametrize("M", [1, 16, 128])
+def test_int4_matmul_both_paths(path, M):
+    # каждый путь проверяется независимо от того, какой выбрал замер
+    from quant.matmul_int4 import _launch
+    x, qw, s, z = _gemm_case(M, 2048, 8192, 128, torch.bfloat16)
+    y = _launch(path, x, qw, s, z, 128, triton.next_power_of_2(M))
+    _check_gemm(y, x, qw, s, z)
+
+
+@pytest.mark.parametrize("path", ["gemv", "gemv_splitk"])
+@pytest.mark.parametrize("M,N,K,group_size", [
+    (1, 2048, 2048, 128), (1, 2048, 8192, 128), (1, 100, 512, 32),   # неровный N
+    (3, 77, 1024, 64), (7, 512, 2048, -1), (16, 129, 2048, 128),
+])
+def test_int4_matmul_gemv_paths(path, M, N, K, group_size):
+    from quant.matmul_int4 import _launch, available_paths
+    assert path in available_paths(M, K)
+    x, qw, s, z = _gemm_case(M, N, K, group_size, torch.bfloat16)
+    G = K // s.shape[1]
+    y = _launch(path, x, qw, s, z, G, triton.next_power_of_2(M))
+    _check_gemm(y, x, qw, s, z)
+
+
+def test_gemv_not_offered_for_large_m():
+    from quant.matmul_int4 import GEMV_MAX_M, available_paths
+    assert not any(p.startswith("gemv") for p in available_paths(GEMV_MAX_M + 1, 2048))
+    assert available_paths(5, 96) == ["direct"]  # K не делится на тайлы GEMV/split-K
