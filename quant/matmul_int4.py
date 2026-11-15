@@ -4,10 +4,14 @@
 плотная W в глобальной памяти не материализуется.
 """
 
+import os
+
 import torch
 import triton
 import triton.language as tl
 import triton.testing
+from triton import knobs
+from triton.runtime import driver
 
 
 def _cfg(bm, bn, bk, warps, stages, split_k=1, align=True):
@@ -347,24 +351,40 @@ def last_launch_info() -> str:
     return f"{_LAST_LAUNCH['path']}: {kw.replace('SPLIT_K', 'SK')} w{c.num_warps} s{c.num_stages}"
 
 
-def int4_matmul(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor) -> torch.Tensor:
-    """x[..., K] @ W^T -> [..., N]; W задана как (qweight[N, K//8] int32, scales/zeros[N, K//G])."""
-    if x.dtype not in (torch.float16, torch.bfloat16):
-        raise TypeError(f"x должен быть fp16/bf16, получено {x.dtype}")
+def check_int4_weights(qweight: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor) -> int:
+    """Проверяет формат весов и возвращает group size."""
     if qweight.dtype != torch.int32:
         raise TypeError(f"qweight должен быть int32, получено {qweight.dtype}")
-    if not (x.is_cuda and qweight.is_cuda and scales.is_cuda and zeros.is_cuda):
+    if not (qweight.is_cuda and scales.is_cuda and zeros.is_cuda):
         raise ValueError("все тензоры должны быть на CUDA")
-
     N, K = qweight.shape[0], qweight.shape[1] * 8
-    if x.shape[-1] != K:
-        raise ValueError(f"x.shape[-1]={x.shape[-1]} != K={K}")
     if scales.shape != zeros.shape or scales.shape[0] != N or K % scales.shape[1]:
         raise ValueError(f"неверные формы scales {tuple(scales.shape)} / zeros {tuple(zeros.shape)}")
     group = K // scales.shape[1]
     if group % 8:
         raise ValueError(f"group_size={group} должен делиться на 8")
+    return group
 
+
+def int4_matmul(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor,
+                check: bool = True) -> torch.Tensor:
+    """x[..., K] @ W^T -> [..., N]; W задана как (qweight[N, K//8] int32, scales/zeros[N, K//G]).
+
+    check=False пропускает проверки (QuantLinear проверяет веса один раз при создании, а вход - сам).
+    """
+    N, K = qweight.shape[0], qweight.shape[1] * 8
+    if not check:
+        return _matmul(x, qweight, scales, zeros, N, K, K // scales.shape[1])
+    if x.dtype not in (torch.float16, torch.bfloat16):
+        raise TypeError(f"x должен быть fp16/bf16, получено {x.dtype}")
+    if not x.is_cuda:
+        raise ValueError("все тензоры должны быть на CUDA")
+    if x.shape[-1] != K:
+        raise ValueError(f"x.shape[-1]={x.shape[-1]} != K={K}")
+    return _matmul(x, qweight, scales, zeros, N, K, check_int4_weights(qweight, scales, zeros))
+
+
+def _matmul(x, qweight, scales, zeros, N, K, group):
     lead = x.shape[:-1]
     x2 = x.reshape(-1, K)
     M = x2.shape[0]
@@ -381,6 +401,16 @@ def int4_matmul(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor, ze
     return y.reshape(*lead, N)
 
 
+# Быстрый запуск. Через Autotuner -> Heuristics -> JITFunction один вызов стоит ~25-35 мкс CPU, а у модели
+# 112 линейных слоёв на токен; при decode это делало int4 медленнее bf16 по wall-clock (reports/step4.md).
+# После первого обычного запуска запоминаем скомпилированный кернель и дальше вызываем его напрямую (~3 мкс).
+# Ключ включает всё, на что Triton специализирует кернель: значения int == 1 и кратность 16, выравнивание
+# указателей по 16 байт; при несовпадении идёт обычный запуск. INT4_FAST_LAUNCH=0 выключает быстрый путь.
+FAST_LAUNCH = os.environ.get("INT4_FAST_LAUNCH", "1") != "0"
+_FAST: dict = {}
+_N_RUNTIME_ARGS = 17  # X, Qw, S, Z, Y, M, N, K, M_BUCKET и 8 шагов; дальше в сигнатуре только constexpr
+
+
 def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
     M, K = x2.shape
     N = qweight.shape[0]
@@ -389,16 +419,40 @@ def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
         y = torch.zeros((M, N), dtype=torch.float32, device=x2.device)
     else:
         y = torch.empty((M, N), dtype=x2.dtype, device=x2.device)
-    kernel[grid_fn(M, N)](
-        x2, qweight, scales, zeros, y,
-        M, N, K, m_bucket,
-        x2.stride(0), x2.stride(1),
-        qweight.stride(0), qweight.stride(1),
-        scales.stride(0), scales.stride(1),
-        y.stride(0), y.stride(1),
-        GROUP=group,
-    )
-    _LAST_LAUNCH.update(path=path, config=kernel.best_config)
+    args = (x2, qweight, scales, zeros, y, M, N, K, m_bucket,
+            x2.stride(0), x2.stride(1), qweight.stride(0), qweight.stride(1),
+            scales.stride(0), scales.stride(1), y.stride(0), y.stride(1))
+
+    fkey = None
+    if FAST_LAUNCH:
+        # шаги весов и выхода - константы слоя, их значения задают специализацию однозначно;
+        # y только что выделен torch и выровнен
+        fkey = (path, group, x2.dtype, scales.dtype, N, K, m_bucket, M == 1, M % 16 == 0,
+                x2.stride(0), x2.stride(1), qweight.stride(0), scales.stride(0), zeros.stride(0),
+                x2.data_ptr() % 16 == 0, qweight.data_ptr() % 16 == 0,
+                scales.data_ptr() % 16 == 0, zeros.data_ptr() % 16 == 0)
+        fast = _FAST.get(fkey)
+        if fast is not None:
+            ck, meta, consts = fast
+            grid = grid_fn(M, N)(meta)
+            stream = driver.active.get_current_stream(x2.get_device())
+            enter, leave = knobs.runtime.launch_enter_hook, knobs.runtime.launch_exit_hook
+            full = (*args, *consts)
+            lm = ck.launch_metadata(grid, stream, *full) if enter is not None else None
+            ck.run(grid[0], grid[1] if len(grid) > 1 else 1, 1, stream, ck.function, ck.packed_metadata, lm,
+                   enter, leave, *full)
+            return y.to(x2.dtype) if fp32_out else y
+
+    ck = kernel[grid_fn(M, N)](*args, GROUP=group)
+    cfg = kernel.best_config
+    _LAST_LAUNCH.update(path=path, config=cfg)
+    if fkey is not None:
+        # значения всех constexpr в порядке сигнатуры: GROUP, параметры конфига, значения heuristics
+        heur, jit = kernel.fn, kernel.fn.fn
+        names = jit.arg_names
+        named = dict(zip(names, args), GROUP=group, **cfg.kwargs)
+        named.update({k: f(named) for k, f in heur.values.items()})
+        _FAST[fkey] = (ck, cfg.kwargs, tuple(named[n] for n in names[_N_RUNTIME_ARGS:]))
     return y.to(x2.dtype) if fp32_out else y
 
 

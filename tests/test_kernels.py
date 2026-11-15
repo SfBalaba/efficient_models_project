@@ -245,3 +245,69 @@ def test_gemv_not_offered_for_large_m():
     from quant.matmul_int4 import GEMV_MAX_M, available_paths
     assert not any(p.startswith("gemv") for p in available_paths(GEMV_MAX_M + 1, 2048))
     assert available_paths(5, 96) == ["direct"]  # K не делится на тайлы GEMV/split-K
+
+
+# --------------------------------------------------------------------------- QuantLinear / модель
+
+
+@pytest.mark.parametrize("bias", [False, True])
+@pytest.mark.parametrize("shape", [(2, 37, 2048), (1, 1, 2048), (5, 2048)])
+def test_quant_linear_matches_dequant(shape, bias):
+    from quant import QuantLinear
+    lin = torch.nn.Linear(2048, 512, bias=bias, device=DEV, dtype=torch.bfloat16)
+    q = QuantLinear.from_linear(lin, 128)
+    x = torch.randn(*shape, device=DEV).to(torch.bfloat16)
+    y = q(x)
+    assert y.shape == (*shape[:-1], 512) and y.dtype == torch.bfloat16
+    W_hat = dequantize_ref(q.qweight, q.scales, q.zeros)
+    ref = torch.nn.functional.linear(x.float(), W_hat.float(), None if lin.bias is None else lin.bias.float())
+    torch.testing.assert_close(y.float(), ref, atol=2e-2, rtol=2e-2)
+
+
+def _tiny_llama():
+    transformers = pytest.importorskip("transformers")
+    cfg = transformers.LlamaConfig(vocab_size=1000, hidden_size=256, intermediate_size=512, num_hidden_layers=2,
+                                   num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=256,
+                                   tie_word_embeddings=True)
+    torch.manual_seed(0)
+    return transformers.LlamaForCausalLM(cfg).to(DEV, torch.bfloat16).eval()
+
+
+def test_quantize_model_tiny_llama():
+    import copy
+    from quant import QuantLinear, model_size_bytes, quantize_model
+    model = _tiny_llama()
+    ref = copy.deepcopy(model)
+    size_before = model_size_bytes(model)
+    n = quantize_model(model, 128)
+    assert n == 2 * 7  # q, k, v, o, gate, up, down в каждом слое
+    assert isinstance(model.model.layers[0].self_attn.q_proj, QuantLinear)
+    assert isinstance(model.lm_head, torch.nn.Linear)  # lm_head не квантизуется
+    assert model.lm_head.weight.data_ptr() == model.model.embed_tokens.weight.data_ptr()  # связь весов цела
+
+    # эталон: та же модель с деквантизованными весами в обычных nn.Linear
+    for lr, lq in zip(ref.model.layers, model.model.layers):
+        for name, m in lq.named_modules():
+            if isinstance(m, QuantLinear):
+                lr.get_submodule(name).weight.data = dequantize_ref(m.qweight, m.scales, m.zeros)
+    ids = torch.randint(0, 1000, (2, 50), device=DEV)
+    with torch.no_grad():
+        lq, lr = model(ids).logits.float(), ref(ids).logits.float()
+    rel = ((lq - lr).norm() / lr.norm()).item()
+    assert rel < 2e-2, rel
+    assert (lq.argmax(-1) == lr.argmax(-1)).float().mean() > 0.95
+
+    lin_bf16 = sum(m.weight.numel() * 2 for _, m in ref.model.layers.named_modules() if isinstance(m, torch.nn.Linear))
+    lin_int4 = sum(m.qweight.numel() * 4 + m.scales.numel() * 4 for _, m in model.model.layers.named_modules()
+                   if isinstance(m, QuantLinear))
+    assert lin_bf16 / lin_int4 == pytest.approx(256 / 68)
+    assert size_before - model_size_bytes(model) == lin_bf16 - lin_int4
+
+
+def test_quantized_generate_tiny_llama():
+    from quant import quantize_model
+    model = _tiny_llama()
+    quantize_model(model, 128)
+    ids = torch.randint(0, 1000, (1, 8), device=DEV)
+    out = model.generate(ids, max_new_tokens=10, do_sample=False, pad_token_id=0)  # prefill M=8, decode M=1
+    assert out.shape == (1, 18)

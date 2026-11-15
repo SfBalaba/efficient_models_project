@@ -1,4 +1,5 @@
 from .matmul_int4 import int4_matmul
+from .qlinear import QuantLinear, model_size_bytes, quantize_model
 from .quantize import (
     dequantize_int4,
     dequantize_ref,
@@ -9,6 +10,9 @@ from .quantize import (
 
 __all__ = [
     "int4_matmul",
+    "QuantLinear",
+    "quantize_model",
+    "model_size_bytes",
     "quantize_int4",
     "dequantize_int4",
     "quantize_ref",
