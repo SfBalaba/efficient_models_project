@@ -1,6 +1,6 @@
 # Шаг 3: скорость X(bf16) @ W(int4)ᵀ против X @ W(bf16)ᵀ
 
-Дата: 2026-11-01, обновлено 2026-11-02 (оптимизация малых M, раздел 4) · GPU: RTX 5070 Ti (sm_120, 70 SM, 896 GB/s, L2 48 MiB), torch 2.14.1+cu132, triton 3.8.0 (полностью — `environment.json`)
+GPU: RTX 5070 Ti (sm_120, 70 SM, 896 GB/s, L2 48 MiB), torch 2.14.1+cu132, triton 3.8.0 (полностью — `environment.json`)
 Воспроизведение: `uv run python bench_gemm.py --m 1 16 128 512 2048` → `results/gemm.csv`; `uv run python bench_gemv.py` → `results/gemv.csv` (малые M по путям, с baseline и потолком чтения). Состояние до оптимизации малых M — `results/gemm_baseline.csv`.
 
 ## Итог
