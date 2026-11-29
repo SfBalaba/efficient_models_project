@@ -304,7 +304,8 @@ def _gemv_kernel_jit(
 
 _heur = triton.heuristics({"EVEN_K": lambda a: a["K"] % a["BK"] == 0})(_int4_matmul_kernel_jit)
 _gemv_heur = triton.heuristics({"BM": lambda a: a["M_BUCKET"]})(_gemv_kernel_jit)
-_KEY = ["M_BUCKET", "N", "K"]
+# GROUP в ключе обязателен: иначе при нескольких группах в одном процессе берётся конфиг, подобранный под первую
+_KEY = ["M_BUCKET", "N", "K", "GROUP"]
 _int4_matmul_kernel = triton.autotune(
     configs=_CONFIGS, key=_KEY, prune_configs_by={"early_config_prune": _prune_configs},
 )(_heur)
