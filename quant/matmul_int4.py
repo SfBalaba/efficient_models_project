@@ -434,7 +434,9 @@ def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
                 scales.data_ptr() % 16 == 0, zeros.data_ptr() % 16 == 0)
         fast = _FAST.get(fkey)
         if fast is not None:
-            ck, meta, consts = fast
+            ck, cfg, consts = fast
+            meta = cfg.kwargs
+            _LAST_LAUNCH.update(path=path, config=cfg)
             grid = grid_fn(M, N)(meta)
             stream = driver.active.get_current_stream(x2.get_device())
             enter, leave = knobs.runtime.launch_enter_hook, knobs.runtime.launch_exit_hook
@@ -453,7 +455,7 @@ def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
         names = jit.arg_names
         named = dict(zip(names, args), GROUP=group, **cfg.kwargs)
         named.update({k: f(named) for k, f in heur.values.items()})
-        _FAST[fkey] = (ck, cfg.kwargs, tuple(named[n] for n in names[_N_RUNTIME_ARGS:]))
+        _FAST[fkey] = (ck, cfg, tuple(named[n] for n in names[_N_RUNTIME_ARGS:]))
     return y.to(x2.dtype) if fp32_out else y
 
 
