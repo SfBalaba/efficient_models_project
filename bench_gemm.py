@@ -2,6 +2,7 @@
 
 uv run python bench_gemm.py                  # M = 128, 512, 2048
 uv run python bench_gemm.py --m 1 16 128 512 2048
+uv run python bench_gemm.py --m 1 16 128 512 2048 --sym --out results/gemm_sym.csv   # + симметричная на строку
 """
 
 import argparse
@@ -15,6 +16,7 @@ from triton.testing import do_bench
 
 from quant import dequantize_int4, int4_matmul, quantize_int4
 from quant.matmul_int4 import last_launch_info
+from quant.schemes import quantize_int4_sym
 
 DT = torch.bfloat16
 SHAPES = {  # nn.Linear.weight [N, K]
@@ -35,12 +37,17 @@ def bench(fn):
     return ms, lo, hi
 
 
-def run(ms_list, group_size):
+def run(ms_list, group_size, sym=False):
     rows = []
     gpu = torch.cuda.get_device_name()
     for name, (N, K) in SHAPES.items():
         W = (torch.randn(N, K, device="cuda") * 0.02).to(DT)
         qw, s, z = quantize_int4(W, group_size)
+        if sym:
+            # симметричная схема со шкалой на строку. Одни и те же веса считаются двумя кернелями:
+            # шкала после цикла по K (ROW_SCALE) и шкала в цикле (основной кернель с нулевой точкой 8)
+            qs, ss = quantize_int4_sym(W, -1)
+            z8 = torch.full_like(ss, 8)
         for M in ms_list:
             x = torch.randn(M, K, device="cuda").to(DT)
             flops = 2 * M * N * K
@@ -52,8 +59,16 @@ def run(ms_list, group_size):
                 "dequant+F.linear": (lambda: F.linear(x, dequantize_int4(qw, s, z)),
                                      io + nbytes(qw, s, z) + 2 * nbytes(W)),
             }
-            int4_matmul(x, qw, s, z)  # автотюн и выбор пути до замера
-            cfg_str = last_launch_info()
+            if sym:
+                variants["int4 sym-row: шкала после цикла"] = (lambda: int4_matmul(x, qs, ss, None),
+                                                               io + nbytes(qs, ss))
+                variants["int4 sym-row: шкала в цикле"] = (lambda: int4_matmul(x, qs, ss, z8),
+                                                           io + nbytes(qs, ss, z8))
+            cfg = {}
+            for vname, (fn, _) in variants.items():  # автотюн и выбор пути до замера
+                if vname.startswith("int4"):
+                    fn()
+                    cfg[vname] = last_launch_info()
 
             base_ms = None
             for vname, (fn, bytes_moved) in variants.items():
@@ -64,13 +79,13 @@ def run(ms_list, group_size):
                     "variant": vname, "ms": ms, "ms_p20": lo, "ms_p80": hi,
                     "tflops": flops / ms * 1e-9, "gbps": bytes_moved / ms * 1e-6,
                     "speedup_vs_bf16": base_ms / ms,
-                    "config": cfg_str if vname == "int4_matmul" else "",
+                    "config": cfg.get(vname, ""),
                 })
     return rows
 
 
 def print_table(rows):
-    hdr = f"{'shape':13s} {'N x K':>11s} {'M':>5s} | {'variant':17s} {'ms':>8s} {'TFLOPS':>7s} {'GB/s':>7s} {'speedup':>7s}  config"
+    hdr = f"{'shape':13s} {'N x K':>11s} {'M':>5s} | {'variant':32s} {'ms':>8s} {'TFLOPS':>7s} {'GB/s':>7s} {'speedup':>7s}  config"
     print(hdr)
     print("-" * len(hdr))
     prev = None
@@ -79,7 +94,7 @@ def print_table(rows):
         if prev and key != prev:
             print()
         prev = key
-        print(f"{r['shape']:13s} {r['N']:>5d}x{r['K']:<5d} {r['M']:>5d} | {r['variant']:17s} {r['ms']:8.4f} "
+        print(f"{r['shape']:13s} {r['N']:>5d}x{r['K']:<5d} {r['M']:>5d} | {r['variant']:32s} {r['ms']:8.4f} "
               f"{r['tflops']:7.1f} {r['gbps']:7.0f} {r['speedup_vs_bf16']:6.2f}x  {r['config']}")
 
 
@@ -87,11 +102,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--m", type=int, nargs="+", default=[128, 512, 2048])
     ap.add_argument("--group-size", type=int, default=128)
+    ap.add_argument("--sym", action="store_true", help="добавить симметричную схему со шкалой на строку")
     ap.add_argument("--out", default="results/gemm.csv")
     args = ap.parse_args()
 
     torch.manual_seed(0)
-    rows = run(args.m, args.group_size)
+    rows = run(args.m, args.group_size, args.sym)
     print_table(rows)
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with open(args.out, "w", newline="") as f:

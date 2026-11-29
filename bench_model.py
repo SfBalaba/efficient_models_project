@@ -2,6 +2,8 @@
 
 uv run python bench_model.py                         # -> results/model.csv, results/generations.md
 uv run python bench_model.py --modes int4 --group-size 64
+uv run python bench_model.py --modes bf16 int4:32:asym int4:-1:sym-mse --out results/model_groups.csv \
+    --gen-out results/generations_groups.md           # режим int4[:G[:схема]], схемы - quant/schemes.py
 """
 
 import argparse
@@ -124,10 +126,14 @@ def run_mode(mode, args, tok, ref_logprobs):
     torch.cuda.empty_cache()
     base = torch.cuda.memory_allocated()
     model = load(args.model)
-    r = {"mode": mode, "group_size": args.group_size if mode == "int4" else ""}
-    if mode == "int4":
+    kind, _, rest = mode.partition(":")
+    g, _, scheme = rest.partition(":")
+    group = int(g) if g else args.group_size
+    scheme = scheme or "asym"
+    r = {"mode": kind, "group_size": group if kind == "int4" else "", "scheme": scheme if kind == "int4" else ""}
+    if kind == "int4":
         t = time.perf_counter()
-        r["n_quantized"] = quantize_model(model, args.group_size)
+        r["n_quantized"] = quantize_model(model, group, scheme=scheme)
         torch.cuda.synchronize()
         r["quantize_s"] = time.perf_counter() - t
     gc.collect()
@@ -169,13 +175,15 @@ def run_mode(mode, args, tok, ref_logprobs):
     toks_eager, r["decode_static_eager_ms_per_token"] = static_decode(model, prompt["input_ids"], N, graph=False)
     toks_graph, r["decode_graph_ms_per_token"] = static_decode(model, prompt["input_ids"], N, graph=True)
     r["decode_graph_tok_s"] = 1e3 / r["decode_graph_ms_per_token"]
-    r["graph_matches_eager"] = (toks_graph == toks_eager).float().mean().item()  # должно быть 1.0
+    r["graph_matches_eager"] = (toks_graph == toks_eager).float().mean().item()  # < 1.0, если для prefill или decode выбран split-K
     r["decode_graph_gpu_util"] = gpu_util()
-    if mode == "int4":
+    if kind == "int4":
         # пути, выбранные замером для decode (M=1); split-K пути недетерминированы (атомарное сложение),
         # поэтому при них greedy-последовательности графа и eager могут разойтись через десятки токенов
         from quant.matmul_int4 import _PATH_CACHE
-        r["paths_m1"] = " ".join(f"{n}x{k}:{p}" for (mb, n, k, *_), p in _PATH_CACHE.items() if mb == 1)
+        row = scheme.startswith("sym") and group == -1
+        r["paths_m1"] = " ".join(f"{n}x{k}:{p}" for (mb, n, k, gr, _, rs), p in _PATH_CACHE.items()
+                                 if mb == 1 and rs == row and gr == (k if group == -1 else group))
 
     # чистое время GPU на токен (сумма длительностей кернелов): видно, упирается ли decode в CPU
     with profile(activities=[ProfilerActivity.CUDA]) as p:
@@ -236,7 +244,7 @@ def main():
     ap.add_argument("--out", default="results/model.csv")
     ap.add_argument("--gen-out", default="results/generations.md")
     args = ap.parse_args()
-    if "int4" in args.modes and args.modes[0] != "bf16":
+    if len(args.modes) > 1 and args.modes[0] != "bf16":
         print("! KL/top-1 к bf16 считаются, только если первым идёт режим bf16")
 
     tok = AutoTokenizer.from_pretrained(args.model)
@@ -265,7 +273,8 @@ def main():
         for i, q in enumerate(PROMPTS):
             f.write(f"\n## {q}\n")
             for r in rows:
-                f.write(f"\n**{r['mode']}{' g' + str(r['group_size']) if r['group_size'] else ''}:**\n\n> "
+                f.write(f"\n**{r['mode']}{' g' + str(r['group_size']) if r['group_size'] else ''}"
+                        f"{' ' + r['scheme'] if r['scheme'] else ''}:**\n\n> "
                         + r["texts"][i].replace("\n", "\n> ") + "\n")
     print(f"\n-> {args.out}, {args.gen_out}")
 
