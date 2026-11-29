@@ -6,32 +6,35 @@ import torch
 import torch.nn as nn
 
 from .matmul_int4 import check_int4_weights, int4_matmul
-from .quantize import quantize_int4
+from .schemes import quantize_scheme
 
 
 class QuantLinear(nn.Module):
     """y = x @ W^T (+ bias), W хранится в int4: qweight[N, K//8] int32 + scales/zeros[N, K//G]."""
 
     def __init__(self, in_features: int, out_features: int, group_size: int = 128, bias: bool = False,
-                 dtype: torch.dtype = torch.bfloat16, device=None):
+                 dtype: torch.dtype = torch.bfloat16, device=None, scheme: str = "asym"):
         super().__init__()
         G = in_features if group_size in (-1, None, 0) else group_size
         if in_features % G or G % 8:
             raise ValueError(f"in_features={in_features} несовместим с group_size={G}")
-        self.in_features, self.out_features, self.group_size = in_features, out_features, G
+        self.in_features, self.out_features, self.group_size, self.scheme = in_features, out_features, G, scheme
         self.register_buffer("qweight", torch.empty(out_features, in_features // 8, dtype=torch.int32, device=device))
         self.register_buffer("scales", torch.empty(out_features, in_features // G, dtype=dtype, device=device))
-        self.register_buffer("zeros", torch.empty(out_features, in_features // G, dtype=dtype, device=device))
+        # симметричная схема со шкалой на строку обходится без нулевых точек (шкала после цикла по K)
+        row_sym = scheme.startswith("sym") and G == in_features
+        self.register_buffer("zeros", None if row_sym else
+                             torch.empty(out_features, in_features // G, dtype=dtype, device=device))
         if bias:
             self.register_buffer("bias", torch.empty(out_features, dtype=dtype, device=device))
         else:
             self.bias = None
 
     @classmethod
-    def from_linear(cls, lin: nn.Linear, group_size: int = 128) -> "QuantLinear":
+    def from_linear(cls, lin: nn.Linear, group_size: int = 128, scheme: str = "asym") -> "QuantLinear":
         W = lin.weight.data
-        q = cls(lin.in_features, lin.out_features, group_size, lin.bias is not None, W.dtype, W.device)
-        q.qweight, q.scales, q.zeros = quantize_int4(W, group_size)
+        q = cls(lin.in_features, lin.out_features, group_size, lin.bias is not None, W.dtype, W.device, scheme)
+        q.qweight, q.scales, q.zeros = quantize_scheme(W, scheme, group_size)
         check_int4_weights(q.qweight, q.scales, q.zeros)  # один раз; forward вызывает кернель без проверок
         if lin.bias is not None:
             q.bias = lin.bias.data.clone()
@@ -49,10 +52,10 @@ class QuantLinear(nn.Module):
 
     def extra_repr(self) -> str:
         return (f"in_features={self.in_features}, out_features={self.out_features}, "
-                f"group_size={self.group_size}, bias={self.bias is not None}")
+                f"group_size={self.group_size}, scheme={self.scheme}, bias={self.bias is not None}")
 
 
-def quantize_model(model: nn.Module, group_size: int = 128, skip=("lm_head",)) -> int:
+def quantize_model(model: nn.Module, group_size: int = 128, skip=("lm_head",), scheme: str = "asym") -> int:
     """Заменяет nn.Linear внутри model.model.layers на QuantLinear, освобождая оригиналы по ходу.
 
     lm_head не трогаем: у Llama-3.2-1B он делит веса с embed_tokens (tie_word_embeddings).
@@ -66,7 +69,7 @@ def quantize_model(model: nn.Module, group_size: int = 128, skip=("lm_head",)) -
         for name, lin in targets:
             parent_name, _, attr = name.rpartition(".")
             parent = layer.get_submodule(parent_name) if parent_name else layer
-            setattr(parent, attr, QuantLinear.from_linear(lin, group_size))
+            setattr(parent, attr, QuantLinear.from_linear(lin, group_size, scheme))
             del lin
             n += 1
         gc.collect()

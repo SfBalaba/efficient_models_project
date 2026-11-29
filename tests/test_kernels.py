@@ -311,3 +311,80 @@ def test_quantized_generate_tiny_llama():
     ids = torch.randint(0, 1000, (1, 8), device=DEV)
     out = model.generate(ids, max_new_tokens=10, do_sample=False, pad_token_id=0)  # prefill M=8, decode M=1
     assert out.shape == (1, 18)
+
+
+# --------------------------------------------------------------------------- альтернативные схемы
+
+
+@pytest.mark.parametrize("mse", [False, True])
+@pytest.mark.parametrize("group_size", [128, -1])
+@pytest.mark.parametrize("shape", LLAMA_SHAPES + [(100, 256)])
+def test_pack_sym_matches_ref(shape, group_size, mse):
+    from quant.schemes import pack_sym, pack_sym_ref, sym_scales
+    W = _weight(*shape, torch.bfloat16)
+    s = sym_scales(W, group_size, mse)
+    assert torch.equal(pack_sym(W, s), pack_sym_ref(W, s))
+
+
+@pytest.mark.parametrize("group_size", [128, -1])
+def test_sym_absmax_error_bound(group_size):
+    from quant.schemes import dequantize_sym, quantize_int4_sym
+    W = _weight(512, 2048, torch.bfloat16, seed=3)
+    qw, s = quantize_int4_sym(W, group_size)
+    G = 2048 if group_size == -1 else group_size
+    err = (W.float() - dequantize_sym(qw, s, torch.float32)).abs().reshape(512, 2048 // G, G)
+    assert bool((err <= s.float()[..., None] * (0.5 + 16 * EPS[torch.bfloat16]) + 1e-6).all())
+
+
+@pytest.mark.parametrize("scheme", ["sym", "asym"])
+@pytest.mark.parametrize("group_size", [128, -1])
+def test_mse_clip_not_worse(scheme, group_size):
+    # α = 1 входит в сетку поиска, поэтому MSE-клиппинг не хуже исходной схемы ни в одной группе
+    from quant import dequantize_scheme, quantize_scheme
+    W = _weight(512, 2048, torch.bfloat16, seed=4)
+    G = 2048 if group_size == -1 else group_size
+
+    def group_err(sch):
+        Wh = dequantize_scheme(*quantize_scheme(W, sch, group_size), dtype=torch.float32)
+        return ((W.float() - Wh) ** 2).reshape(512, 2048 // G, G).sum(-1)
+
+    base, mse = group_err(scheme), group_err(f"{scheme}-mse")
+    assert bool((mse <= base * (1 + 1e-6) + 1e-12).all())
+    assert mse.sum() < base.sum()
+
+
+@pytest.mark.parametrize("path", ["direct", "splitk", "gemv", "gemv_splitk"])
+@pytest.mark.parametrize("M", [1, 7, 128])
+def test_row_scale_matmul_paths(path, M):
+    from quant.matmul_int4 import _launch, available_paths
+    from quant.schemes import dequantize_sym, quantize_int4_sym
+    if path not in available_paths(M, 2048):
+        pytest.skip("путь не применим к M")
+    g = torch.Generator(device=DEV).manual_seed(M)
+    x = torch.randn(M, 2048, device=DEV, generator=g).to(torch.bfloat16)
+    qw, s = quantize_int4_sym(_weight(2048, 2048, torch.bfloat16), -1)
+    y = _launch(path, x, qw, s, None, 2048, triton.next_power_of_2(M))
+    ref = x.float() @ dequantize_sym(qw, s, torch.float32).T
+    torch.testing.assert_close(y.float(), ref, atol=2e-2, rtol=2e-2)
+    assert ((y.float() - ref).norm() / ref.norm()) < 5e-3
+
+
+@pytest.mark.parametrize("scheme,group_size", [("sym", -1), ("sym-mse", 128), ("asym-mse", 128)])
+def test_quant_linear_schemes(scheme, group_size):
+    from quant import QuantLinear, dequantize_scheme
+    lin = torch.nn.Linear(2048, 512, bias=False, device=DEV, dtype=torch.bfloat16)
+    q = QuantLinear.from_linear(lin, group_size, scheme)
+    assert (q.zeros is None) == (scheme.startswith("sym") and group_size == -1)
+    x = torch.randn(2, 9, 2048, device=DEV).to(torch.bfloat16)
+    ref = x.float() @ dequantize_scheme(q.qweight, q.scales, q.zeros, torch.float32).T
+    torch.testing.assert_close(q(x).float(), ref, atol=2e-2, rtol=2e-2)
+
+
+def test_quantize_model_sym_row_tiny_llama():
+    from quant import QuantLinear, quantize_model
+    model = _tiny_llama()
+    assert quantize_model(model, -1, scheme="sym") == 14
+    assert all(m.zeros is None for m in model.modules() if isinstance(m, QuantLinear))
+    out = model.generate(torch.randint(0, 1000, (1, 8), device=DEV), max_new_tokens=6, do_sample=False,
+                         pad_token_id=0)
+    assert out.shape == (1, 14)

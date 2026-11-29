@@ -89,6 +89,12 @@ def _dequant_nibble(p, s, b, i: tl.constexpr, dtype: tl.constexpr):
 
 
 @triton.jit
+def _nibble_sym(p, i: tl.constexpr, dtype: tl.constexpr):
+    # симметричная схема со шкалой на строку: u - 8 ∈ [-8, 7] точно представимо в bf16, шкала - после цикла
+    return (((p >> (4 * i)) & 0xF) - 8).to(dtype)
+
+
+@triton.jit
 def _int4_matmul_kernel_jit(
     X, Qw, S, Z, Y,
     M, N, K, M_BUCKET,
@@ -97,6 +103,7 @@ def _int4_matmul_kernel_jit(
     stride_sn, stride_sg,
     stride_ym, stride_yn,
     GROUP: tl.constexpr,
+    ROW_SCALE: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr,
     GROUP_M: tl.constexpr,
     SPLIT_K: tl.constexpr,
@@ -134,7 +141,8 @@ def _int4_matmul_kernel_jit(
     x_ptrs = X + offs_m[:, None] * stride_xm + (k_lo + offs_k)[None, :] * stride_xk
     q_ptrs = Qw + offs_n[:, None] * stride_qn + (k_lo // 8 + offs_kp)[None, :] * stride_qk
 
-    s, b = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k_lo, stride_sn, stride_sg, NUM_G, GROUP)
+    if not ROW_SCALE:
+        s, b = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k_lo, stride_sn, stride_sg, NUM_G, GROUP)
     acc = tl.zeros((BM, BN), dtype=tl.float32)
     for k0 in range(k_lo, k_lo + K_SPLIT, BK):
         # 1. тайл X [BM, BK] и 2. упакованный тайл W [BN, BK // 8]
@@ -144,19 +152,29 @@ def _int4_matmul_kernel_jit(
         else:
             x = tl.load(x_ptrs, mask=mask_m[:, None] & ((k0 + offs_k)[None, :] < K), other=0.0)
             p = tl.load(q_ptrs, mask=mask_n[:, None] & ((k0 // 8 + offs_kp)[None, :] < KP), other=0)
-        # scales/zeros следующего тайла грузятся заранее: иначе каждая итерация ждёт их латентность
-        s_next, b_next = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k0 + BK, stride_sn, stride_sg, NUM_G, GROUP)
-
         # 3-4. распаковка и деквантизация по нибблам: 8 тензоров [BN, BK//8], всё в регистрах потока
         dt = x.dtype
-        w0 = _dequant_nibble(p, s, b, 0, dt)
-        w1 = _dequant_nibble(p, s, b, 1, dt)
-        w2 = _dequant_nibble(p, s, b, 2, dt)
-        w3 = _dequant_nibble(p, s, b, 3, dt)
-        w4 = _dequant_nibble(p, s, b, 4, dt)
-        w5 = _dequant_nibble(p, s, b, 5, dt)
-        w6 = _dequant_nibble(p, s, b, 6, dt)
-        w7 = _dequant_nibble(p, s, b, 7, dt)
+        if ROW_SCALE:
+            w0 = _nibble_sym(p, 0, dt)
+            w1 = _nibble_sym(p, 1, dt)
+            w2 = _nibble_sym(p, 2, dt)
+            w3 = _nibble_sym(p, 3, dt)
+            w4 = _nibble_sym(p, 4, dt)
+            w5 = _nibble_sym(p, 5, dt)
+            w6 = _nibble_sym(p, 6, dt)
+            w7 = _nibble_sym(p, 7, dt)
+        else:
+            # scales/zeros следующего тайла грузятся заранее: иначе каждая итерация ждёт их латентность
+            s_next, b_next = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k0 + BK, stride_sn, stride_sg,
+                                              NUM_G, GROUP)
+            w0 = _dequant_nibble(p, s, b, 0, dt)
+            w1 = _dequant_nibble(p, s, b, 1, dt)
+            w2 = _dequant_nibble(p, s, b, 2, dt)
+            w3 = _dequant_nibble(p, s, b, 3, dt)
+            w4 = _dequant_nibble(p, s, b, 4, dt)
+            w5 = _dequant_nibble(p, s, b, 5, dt)
+            w6 = _dequant_nibble(p, s, b, 6, dt)
+            w7 = _dequant_nibble(p, s, b, 7, dt)
         # tl.join добавляет младшую ось без перемещения данных между потоками; пары (i, i+4), затем
         # (0,2)/(1,3) и (lo, hi) дают индексы (l, h, g) -> ниббл 4l + 2h + g, т.е. reshape ниже
         # раскладывает элементы в порядке k = 8j + i
@@ -167,10 +185,14 @@ def _int4_matmul_kernel_jit(
         # 5. tl.dot в fp32-аккумулятор
         acc = tl.dot(x, tl.trans(w), acc)
 
-        s, b = s_next, b_next
+        if not ROW_SCALE:
+            s, b = s_next, b_next
         x_ptrs += BK * stride_xk
         q_ptrs += (BK // 8) * stride_qk
 
+    if ROW_SCALE:
+        # шкала строки вынесена из суммы по K: одно умножение на элемент выхода
+        acc = acc * tl.load(S + offs_n * stride_sn, mask=mask_n, other=0.0).to(tl.float32)[None, :]
     y_ptrs = Y + offs_m[:, None] * stride_ym + offs_n[None, :] * stride_yn
     y_mask = mask_m[:, None] & mask_n[None, :]
     if SPLIT_K == 1:
@@ -234,6 +256,7 @@ def _gemv_kernel_jit(
     stride_sn, stride_sg,
     stride_ym, stride_yn,
     GROUP: tl.constexpr,
+    ROW_SCALE: tl.constexpr,
     BM: tl.constexpr, BN: tl.constexpr, BKP: tl.constexpr,
     SPLIT_K: tl.constexpr,
     PREFETCH: tl.constexpr,
@@ -265,14 +288,16 @@ def _gemv_kernel_jit(
         acc = tl.zeros((BM, BN), dtype=tl.float32)
         x_base = X + offs_m[:, None] * stride_xm + offs_k8[None, :] * stride_xk
 
-    s, b = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k_lo, stride_sn, stride_sg, NUM_G, GROUP)
+    if not ROW_SCALE:
+        s, b = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k_lo, stride_sn, stride_sg, NUM_G, GROUP)
     for k0 in range(k_lo, k_lo + K_SPLIT, 8 * BKP):
         p = tl.load(q_base + (k0 // 8) * stride_qk, mask=mask_n[:, None], other=0)   # [BN, BKP] int32
-        if PREFETCH:
-            s_next, b_next = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k0 + 8 * BKP,
-                                              stride_sn, stride_sg, NUM_G, GROUP)
-        else:
-            s, b = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k0, stride_sn, stride_sg, NUM_G, GROUP)
+        if not ROW_SCALE:
+            if PREFETCH:
+                s_next, b_next = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k0 + 8 * BKP,
+                                                  stride_sn, stride_sg, NUM_G, GROUP)
+            else:
+                s, b = _load_scale_bias(S, Z, offs_n, mask_n, offs_kp, k0, stride_sn, stride_sg, NUM_G, GROUP)
         # X одним непрерывным вектором, затем разбор по нибблам через tl.split (дешевле 8 загрузок с шагом 8)
         if BM == 1:
             xs = _split8(tl.reshape(tl.load(x_base + k0 * stride_xk).to(tl.float32), (BKP, 2, 2, 2)))
@@ -280,14 +305,24 @@ def _gemv_kernel_jit(
             xv = tl.load(x_base + k0 * stride_xk, mask=mask_m[:, None], other=0.0).to(tl.float32)
             xs = _split8(tl.reshape(xv, (BM, BKP, 2, 2, 2)))
         for i in tl.static_range(8):
-            w = ((p >> (4 * i)) & 0xF).to(tl.float32) * s + b                  # (q - z)*s, [BN, BKP]
+            if ROW_SCALE:
+                w = (((p >> (4 * i)) & 0xF) - 8).to(tl.float32)                 # u - 8, шкала после цикла
+            else:
+                w = ((p >> (4 * i)) & 0xF).to(tl.float32) * s + b              # (q - z)*s, [BN, BKP]
             if BM == 1:
                 acc += tl.sum(w * xs[i][None, :], axis=1)
             else:
                 acc += tl.sum(xs[i][:, None, :] * w[None, :, :], axis=2)
-        if PREFETCH:
-            s, b = s_next, b_next
+        if not ROW_SCALE:
+            if PREFETCH:
+                s, b = s_next, b_next
 
+    if ROW_SCALE:
+        srow = tl.load(S + offs_n * stride_sn, mask=mask_n, other=0.0).to(tl.float32)
+        if BM == 1:
+            acc = acc * srow
+        else:
+            acc = acc * srow[None, :]
     if BM == 1:
         y_ptrs = Y + offs_n * stride_yn
         y_mask = mask_n
@@ -305,7 +340,7 @@ def _gemv_kernel_jit(
 _heur = triton.heuristics({"EVEN_K": lambda a: a["K"] % a["BK"] == 0})(_int4_matmul_kernel_jit)
 _gemv_heur = triton.heuristics({"BM": lambda a: a["M_BUCKET"]})(_gemv_kernel_jit)
 # GROUP в ключе обязателен: иначе при нескольких группах в одном процессе берётся конфиг, подобранный под первую
-_KEY = ["M_BUCKET", "N", "K", "GROUP"]
+_KEY = ["M_BUCKET", "N", "K", "GROUP", "ROW_SCALE"]
 _int4_matmul_kernel = triton.autotune(
     configs=_CONFIGS, key=_KEY, prune_configs_by={"early_config_prune": _prune_configs},
 )(_heur)
@@ -337,7 +372,7 @@ _PATHS = {
                     _GEMV_SPLITK_CONFIGS, _prune_gemv),
 }
 
-# (M_BUCKET, N, K, GROUP, dtype) -> имя пути, выбирается замером при первом вызове
+# (M_BUCKET, N, K, GROUP, dtype, ROW_SCALE) -> имя пути, выбирается замером при первом вызове
 _PATH_CACHE: dict = {}
 _LAST_LAUNCH: dict = {}
 
@@ -352,13 +387,20 @@ def last_launch_info() -> str:
     return f"{_LAST_LAUNCH['path']}: {kw.replace('SPLIT_K', 'SK')} w{c.num_warps} s{c.num_stages}"
 
 
-def check_int4_weights(qweight: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor) -> int:
-    """Проверяет формат весов и возвращает group size."""
+def check_int4_weights(qweight: torch.Tensor, scales: torch.Tensor, zeros) -> int:
+    """Проверяет формат весов и возвращает group size.
+
+    zeros=None — симметричная схема со шкалой на строку (u = q + 8, scales [N, 1]).
+    """
     if qweight.dtype != torch.int32:
         raise TypeError(f"qweight должен быть int32, получено {qweight.dtype}")
-    if not (qweight.is_cuda and scales.is_cuda and zeros.is_cuda):
+    if not (qweight.is_cuda and scales.is_cuda and (zeros is None or zeros.is_cuda)):
         raise ValueError("все тензоры должны быть на CUDA")
     N, K = qweight.shape[0], qweight.shape[1] * 8
+    if zeros is None:
+        if tuple(scales.shape) != (N, 1):
+            raise ValueError(f"при zeros=None нужны scales [N, 1], получено {tuple(scales.shape)}")
+        return K
     if scales.shape != zeros.shape or scales.shape[0] != N or K % scales.shape[1]:
         raise ValueError(f"неверные формы scales {tuple(scales.shape)} / zeros {tuple(zeros.shape)}")
     group = K // scales.shape[1]
@@ -367,10 +409,11 @@ def check_int4_weights(qweight: torch.Tensor, scales: torch.Tensor, zeros: torch
     return group
 
 
-def int4_matmul(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor, zeros: torch.Tensor,
+def int4_matmul(x: torch.Tensor, qweight: torch.Tensor, scales: torch.Tensor, zeros=None,
                 check: bool = True) -> torch.Tensor:
     """x[..., K] @ W^T -> [..., N]; W задана как (qweight[N, K//8] int32, scales/zeros[N, K//G]).
 
+    zeros=None — симметричная схема со шкалой на строку: u = q + 8, scales [N, 1], шкала после цикла по K.
     check=False пропускает проверки (QuantLinear проверяет веса один раз при создании, а вход - сам).
     """
     N, K = qweight.shape[0], qweight.shape[1] * 8
@@ -393,7 +436,7 @@ def _matmul(x, qweight, scales, zeros, N, K, group):
         return x.new_empty((*lead, N))
 
     m_bucket = triton.next_power_of_2(M)
-    key = (m_bucket, N, K, group, x.dtype)
+    key = (m_bucket, N, K, group, x.dtype, zeros is None)
     path = _PATH_CACHE.get(key)
     if path is None:
         path = _select_path(x2, qweight, scales, zeros, group, m_bucket)
@@ -416,6 +459,9 @@ def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
     M, K = x2.shape
     N = qweight.shape[0]
     kernel, fp32_out, grid_fn, _, _ = _PATHS[path]
+    row_scale = zeros is None
+    if row_scale:
+        zeros = scales  # указатель Z в этом режиме не читается
     if fp32_out:
         y = torch.zeros((M, N), dtype=torch.float32, device=x2.device)
     else:
@@ -428,7 +474,7 @@ def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
     if FAST_LAUNCH:
         # шаги весов и выхода - константы слоя, их значения задают специализацию однозначно;
         # y только что выделен torch и выровнен
-        fkey = (path, group, x2.dtype, scales.dtype, N, K, m_bucket, M == 1, M % 16 == 0,
+        fkey = (path, row_scale, group, x2.dtype, scales.dtype, N, K, m_bucket, M == 1, M % 16 == 0,
                 x2.stride(0), x2.stride(1), qweight.stride(0), scales.stride(0), zeros.stride(0),
                 x2.data_ptr() % 16 == 0, qweight.data_ptr() % 16 == 0,
                 scales.data_ptr() % 16 == 0, zeros.data_ptr() % 16 == 0)
@@ -446,14 +492,14 @@ def _launch(path, x2, qweight, scales, zeros, group, m_bucket):
                    enter, leave, *full)
             return y.to(x2.dtype) if fp32_out else y
 
-    ck = kernel[grid_fn(M, N)](*args, GROUP=group)
+    ck = kernel[grid_fn(M, N)](*args, GROUP=group, ROW_SCALE=row_scale)
     cfg = kernel.best_config
     _LAST_LAUNCH.update(path=path, config=cfg)
     if fkey is not None:
         # значения всех constexpr в порядке сигнатуры: GROUP, параметры конфига, значения heuristics
         heur, jit = kernel.fn, kernel.fn.fn
         names = jit.arg_names
-        named = dict(zip(names, args), GROUP=group, **cfg.kwargs)
+        named = dict(zip(names, args), GROUP=group, ROW_SCALE=row_scale, **cfg.kwargs)
         named.update({k: f(named) for k, f in heur.values.items()})
         _FAST[fkey] = (ck, cfg, tuple(named[n] for n in names[_N_RUNTIME_ARGS:]))
     return y.to(x2.dtype) if fp32_out else y
