@@ -4,7 +4,6 @@ import importlib.metadata as md
 import json
 import platform
 import subprocess
-from datetime import datetime
 from pathlib import Path
 
 import torch
@@ -79,7 +78,6 @@ def cpu_info() -> dict:
 def collect() -> dict:
     mem_kb = _num(_sh("grep MemTotal /proc/meminfo | awk '{print $2}'")) or 0
     return {
-        "collected_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "hardware": {
             "gpu": gpu_info(),
             "cpu": cpu_info(),
